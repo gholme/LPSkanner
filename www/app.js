@@ -3,6 +3,8 @@
 
 (function () {
   var MAX_DETAILS = 12; // så mange utgaver sammenlignes i detalj
+  var MAX_ROUNDS = 3;   // flere runder bare når ingen label passer
+  var GOOD_ENOUGH = 50; // prosent som regnes som et godt treff
   var MAX_CARDS = 5;    // så mange av dem vises med bilder og begrunnelse
   var SLOTS = [
     { id: 'a', name: 'Label side A', hint: 'Hele labelen, skarpt og uten gjenskinn' },
@@ -48,7 +50,8 @@
     var bmp;
     try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
     catch (e) { throw new Error('Kunne ikke åpne bildet. Prøv å ta det på nytt.'); }
-    var f = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+    // Små logoer må være lesbare. 2000 er største tillatte side når det sendes mange bilder.
+    var f = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
     var c = document.createElement('canvas');
     c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
@@ -122,33 +125,50 @@
         state.reading = reading;
       }
       var r = state.reading;
-      if (!r.title && !(r.catalog_numbers || []).length) {
-        state.results = { list: [], total: 0, note: 'Fant verken tittel eller katalognummer på bildet.' };
+      if (!Match.searches(r).length) {
+        state.results = { list: [], total: 0, note: 'Fant for lite tekst på bildet til å søke.' };
         return results();
       }
       step('Søker på Discogs …');
       var ranked = await findCandidates(r);
-      step(ranked.length ? 'Sammenligner med ' + Math.min(MAX_DETAILS, ranked.length) + ' av ' + ranked.length + ' utgaver …' : '');
+      step();
       if (!ranked.length) { state.results = { list: [], total: 0 }; return results(); }
 
-      var details = await Promise.all(ranked.slice(0, MAX_DETAILS).map(function (x) { return Discogs.release(x.hit.id); }));
-      step();
-      var answer = await Claude.compare(photos, r, details);
-      step();
-      var byId = {};
-      details.forEach(function (d) { byId[d.id] = d; });
-      var picked = [];
-      answer.candidates.forEach(function (c) {
-        if (!byId[c.release_id]) return;
-        picked.push({ d: byId[c.release_id], c: c });
-        delete byId[c.release_id];
-      });
+      // Utvalget bygger bare på tekst. Passer ingen av labelene, sammenlignes de neste utgavene også.
+      var picked = [], done = 0, next = '', withoutImages = false, top = -1;
+      for (var round = 0; round < MAX_ROUNDS && done < ranked.length && top < GOOD_ENOUGH; round++) {
+        var batch = ranked.slice(done, done + MAX_DETAILS);
+        step((round ? 'Ingen label passet godt nok. Ser på ' : 'Sammenligner ') + 'utgave ' + (done + 1) + '–' + (done + batch.length) + ' av ' + ranked.length + ' …');
+        var details, answer;
+        try {
+          details = await Promise.all(batch.map(function (x) { return Discogs.release(x.hit.id); }));
+          step();
+          answer = await Claude.compare(photos, r, details);
+        } catch (e) {
+          if (e.cancelled || !picked.length) throw e;
+          toast(e.message + ' Viser det som er sammenlignet.');
+          break;
+        }
+        step();
+        done += batch.length;
+        withoutImages = withoutImages || !!answer.withoutImages;
+        var byId = {};
+        details.forEach(function (d) { byId[d.id] = d; });
+        answer.candidates.forEach(function (c) {
+          if (!byId[c.release_id]) return;
+          picked.push({ d: byId[c.release_id], c: c });
+          delete byId[c.release_id];
+          if (c.confidence > top) { top = c.confidence; next = answer.next_check; }
+        });
+      }
       picked.sort(function (a, b) { return b.c.confidence - a.c.confidence; });
+      // Er noe et godt treff, vises ikke utgaver som ligger langt bak som forslag.
+      var cards = picked.filter(function (x) { return top < GOOD_ENOUGH || x.c.confidence >= top / 3; }).slice(0, MAX_CARDS);
       state.results = {
-        list: picked.slice(0, MAX_CARDS), compared: picked.length, total: ranked.length, next: answer.next_check, withoutImages: answer.withoutImages,
-        rest: picked.slice(MAX_CARDS).map(function (x) {
+        list: cards, compared: done, total: ranked.length, next: next, withoutImages: withoutImages, weak: top < GOOD_ENOUGH,
+        rest: picked.slice(cards.length).map(function (x) {
           return { id: x.d.id, country: x.d.country, year: x.d.year, catno: ((x.d.labels || [])[0] || {}).catno };
-        }).concat(ranked.slice(MAX_DETAILS, MAX_DETAILS + 20).map(function (x) { return x.hit; }))
+        }).concat(ranked.slice(done, done + 20).map(function (x) { return x.hit; }))
       };
       results();
     } catch (e) {
@@ -184,7 +204,7 @@
     var res = state.results;
     var best = res.list[0];
     show(
-      el('h2', {}, best ? 'Forslag' : 'Ingen treff'),
+      el('h2', {}, !best ? 'Ingen treff' : res.weak ? 'Fant ingen sikker utgave' : 'Forslag'),
       best ? el('p', { className: 'muted' }, 'Fant ' + res.total + ' mulige utgaver. Sammenlignet ' + res.compared + ' av dem.')
         : el('p', {}, (res.note || 'Fant ikke platen på Discogs.') + ' Rett opp teksten under, eller ta et nytt bilde.'),
       res.withoutImages ? el('p', { className: 'notice' }, 'Bildene på Discogs kunne ikke hentes. Forslagene bygger bare på tekst.') : null,

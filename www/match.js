@@ -17,6 +17,26 @@ var Match = (function () {
     return w.filter(function (x) { return t.indexOf(x) >= 0; }).length / w.length;
   }
 
+  // «CUX 1502 – A» på labelen er katalognummer pluss side. Begge skrivemåter prøves.
+  function catnos(r) {
+    var out = [];
+    (r.catalog_numbers || []).slice(0, 3).forEach(function (c) {
+      var plain = String(c).replace(/(\d)[\s\-–—.\/]+[AB]$/i, '$1').trim();
+      [plain, String(c).trim()].forEach(function (x) { if (x && out.indexOf(x) < 0) out.push(x); });
+    });
+    return out;
+  }
+
+  // Discogs bruker både enkeltland og «Scandinavia» for nordiske pressinger.
+  var NORDIC = ['scandinavia', 'norway', 'sweden', 'denmark', 'finland', 'iceland'];
+  function nordic(country) {
+    return String(country || '').toLowerCase().split(/\s*(?:,|&|\band\b)\s*/).some(function (c) { return NORDIC.indexOf(c) >= 0; });
+  }
+  // NCB er det nordiske rettighetsselskapet, og skrives «n©b» på labelen.
+  function hasNcb(r) {
+    return (r.rights_societies || []).some(function (s) { return /n\s*[c©]\s*b/i.test(s); });
+  }
+
   // Søkene kjøres alle sammen, og treffene slås sammen. Smale søk først.
   function searches(r) {
     var list = [];
@@ -28,7 +48,18 @@ var Match = (function () {
       var key = JSON.stringify(p);
       if (!list.some(function (x) { return JSON.stringify(x) === key; })) list.push(p);
     }
-    (r.catalog_numbers || []).slice(0, 3).forEach(function (c) { add({ catno: c }); });
+    catnos(r).forEach(function (c) { add({ catno: c }); });
+    // Hent utgavene fra riktig land for seg, så de ikke drukner blant mange andre.
+    var countries = r.country ? [r.country] : [];
+    if ((hasNcb(r) || nordic(r.country)) && countries.indexOf('Scandinavia') < 0) countries.push('Scandinavia');
+    countries.forEach(function (land) {
+      if (catnos(r).length) add({ catno: catnos(r)[0], country: land });
+      if (r.title) add({ artist: r.artist, release_title: r.title, country: land, format: 'Vinyl' });
+    });
+    // Mange labeler mangler albumtittelen. Da er låtene det beste vi har.
+    if (!r.title && r.artist) {
+      (r.tracks || []).slice(0, 2).forEach(function (t) { add({ artist: r.artist, track: t, format: 'Vinyl' }); });
+    }
     if (r.title) {
       add({ artist: r.artist, release_title: r.title, label: r.label, format: 'Vinyl' });
       add({ artist: r.artist, release_title: r.title, format: 'Vinyl' });
@@ -42,7 +73,7 @@ var Match = (function () {
   // Grovsortering ut fra det søkeresultatet inneholder.
   function score(hit, r) {
     var s = 0;
-    var cats = (r.catalog_numbers || []).map(code).filter(Boolean);
+    var cats = catnos(r).map(code).filter(Boolean);
     var hitCats = String(hit.catno || '').split(',').map(code).filter(Boolean);
     if (cats.some(function (c) { return hitCats.indexOf(c) >= 0; })) s += 50;
     else if (cats.some(function (c) {
@@ -52,6 +83,8 @@ var Match = (function () {
     s += 15 * overlap(r.artist, hit.title);
     s += 15 * overlap(r.label, asList(hit.label).join(' '));
     if (r.country && hit.country && r.country.toLowerCase() === String(hit.country).toLowerCase()) s += 12;
+    else if (nordic(r.country) && nordic(hit.country)) s += 10;
+    if (hasNcb(r) && nordic(hit.country)) s += 25; // skal slå et land som er lest feil
     var year = parseInt(hit.year, 10);
     if (r.year && year) {
       // Året på labelen er ofte opprinnelig utgivelsesår, så en senere utgave får bare litt trekk.
