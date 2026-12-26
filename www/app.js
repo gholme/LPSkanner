@@ -2,21 +2,22 @@
 'use strict';
 
 (function () {
-  var VERSION = '0.2'; // endres med tools/ny-versjon.ps1
-  var MAX_DETAILS = 12; // så mange utgaver sammenlignes i detalj
-  var MAX_ROUNDS = 3;   // flere runder bare når ingen label passer
+  var VERSION = '0.4'; // endres med tools/ny-versjon.ps1
+  // Så mange utgaver sammenlignes i hver runde. Neste runde kjøres bare når ingen er god nok.
+  var ROUNDS = [6, 6, 12, 12];
+  var CERTAIN = 80;     // prosent som kreves for å stoppe etter første, lille runde
   var GOOD_ENOUGH = 50; // prosent som regnes som et godt treff
   var MAX_CARDS = 5;    // så mange av dem vises med bilder og begrunnelse
   var SLOTS = [
-    { id: 'a', name: 'Label side A', hint: 'Hele labelen, skarpt og uten gjenskinn' },
-    { id: 'b', name: 'Label side B', hint: 'Valgfritt, men hjelper' },
+    { id: 'a', name: 'Label', hint: 'Hele labelen, skarpt og uten gjenskinn' },
+    { id: 'cover', name: 'Bakside av cover', hint: 'Valgfritt: ta med strekkoden og den lille teksten' },
     { id: 'runout', name: 'Risset nummer', hint: 'Valgfritt: feltet mellom rillene og labelen' }
   ];
   var app = document.getElementById('app');
   var state;
   var collection = null; // mapper og felt fra Discogs, hentes én gang
 
-  function reset() { state = { photos: {}, reading: null, results: null, run: 0 }; }
+  function reset() { state = { photos: {}, reading: null, results: null, run: 0, cost: 0 }; }
 
   /* ---------- små hjelpere ---------- */
 
@@ -89,7 +90,7 @@
 
   function home() {
     if (!ready()) return settings();
-    var has = !!(state.photos.a || state.photos.b);
+    var has = !!(state.photos.a || state.photos.cover);
     show(
       el('div', {}, SLOTS.map(photoSlot)),
       el('button', { type: 'button', className: 'big', id: 'find', disabled: !has, on: { click: function () { run(false); } } }, 'Finn platen'),
@@ -110,7 +111,7 @@
   }
 
   async function run(keepReading) {
-    var mine = ++state.run, me = state;
+    var mine = ++state.run, me = state, costBefore = Claude.cost();
     // Et avbrutt søk skal ikke skrive over skjermen når svaret kommer.
     function step(text) {
       if (me !== state || mine !== state.run) throw { cancelled: true };
@@ -120,7 +121,7 @@
     try {
       if (!keepReading) {
         state.reading = null;
-        step('Leser labelen …');
+        step('Leser bildene …');
         var reading = await Claude.read(photos);
         step();
         state.reading = reading;
@@ -137,9 +138,9 @@
 
       // Utvalget bygger bare på tekst. Passer ingen av labelene, sammenlignes de neste utgavene også.
       var picked = [], done = 0, next = '', withoutImages = false, top = -1;
-      for (var round = 0; round < MAX_ROUNDS && done < ranked.length && top < GOOD_ENOUGH; round++) {
-        var batch = ranked.slice(done, done + MAX_DETAILS);
-        step((round ? 'Ingen label passet godt nok. Ser på ' : 'Sammenligner ') + 'utgave ' + (done + 1) + '–' + (done + batch.length) + ' av ' + ranked.length + ' …');
+      for (var round = 0; round < ROUNDS.length && done < ranked.length && top < (round === 1 ? CERTAIN : GOOD_ENOUGH); round++) {
+        var batch = ranked.slice(done, done + ROUNDS[round]);
+        step((round ? 'Ikke sikker nok ennå. Ser på ' : 'Sammenligner ') + 'utgave ' + (done + 1) + '–' + (done + batch.length) + ' av ' + ranked.length + ' …');
         var details, answer;
         try {
           details = await Promise.all(batch.map(function (x) { return Discogs.release(x.hit.id); }));
@@ -166,11 +167,12 @@
       // Er noe et godt treff, vises ikke utgaver som ligger langt bak som forslag.
       var cards = picked.filter(function (x) { return top < GOOD_ENOUGH || x.c.confidence >= top / 3; }).slice(0, MAX_CARDS);
       state.results = {
-        list: cards, compared: done, total: ranked.length, next: next, withoutImages: withoutImages, weak: top < GOOD_ENOUGH,
+        list: cards, cost: Claude.cost() - costBefore, compared: done, total: ranked.length, next: next, withoutImages: withoutImages, weak: top < GOOD_ENOUGH,
         rest: picked.slice(cards.length).map(function (x) {
           return { id: x.d.id, country: x.d.country, year: x.d.year, catno: ((x.d.labels || [])[0] || {}).catno };
         }).concat(ranked.slice(done, done + 20).map(function (x) { return x.hit; }))
       };
+      state.cost += state.results.cost;
       results();
     } catch (e) {
       if (e.cancelled || me !== state || mine !== state.run) return;
@@ -208,6 +210,8 @@
       el('h2', {}, !best ? 'Ingen treff' : res.weak ? 'Fant ingen sikker utgave' : 'Forslag'),
       best ? el('p', { className: 'muted' }, 'Fant ' + res.total + ' mulige utgaver. Sammenlignet ' + res.compared + ' av dem.')
         : el('p', {}, (res.note || 'Fant ikke platen på Discogs.') + ' Rett opp teksten under, eller ta et nytt bilde.'),
+      res.cost ? el('p', { className: 'muted', id: 'cost' }, 'Pris for søket: ca. ' + usd(res.cost) +
+        (state.cost > res.cost + 0.0005 ? '. Hittil for denne platen: ' + usd(state.cost) : '') + '.') : null,
       res.withoutImages ? el('p', { className: 'notice' }, 'Bildene på Discogs kunne ikke hentes. Forslagene bygger bare på tekst.') : null,
       res.next ? el('p', { className: 'notice' }, el('strong', {}, 'Sjekk dette: '), res.next) : null,
       el('div', {}, res.list.map(resultCard)),
@@ -216,9 +220,11 @@
           return el('p', {}, link(h.id, [h.country, h.year, h.catno].filter(Boolean).join(' · ') || 'Utgave ' + h.id));
         })) : null,
       readingForm(),
-      el('button', { type: 'button', className: 'wide', on: { click: home } }, 'Legg til flere bilder'),
+      el('button', { type: 'button', className: 'wide', on: { click: home } }, state.photos.cover ? 'Bytt eller legg til bilder' : 'I tvil? Ta bilde av baksiden av coveret'),
       el('button', { type: 'button', className: 'quiet wide', on: { click: startOver } }, 'Neste plate'));
   }
+
+  function usd(x) { return x.toFixed(2).replace('.', ',') + ' USD'; }
 
   function link(id, text) {
     return el('a', { href: 'https://www.discogs.com/release/' + Number(id), target: '_blank', rel: 'noopener noreferrer' }, text);
@@ -258,6 +264,7 @@
     var form = el('form', {},
       field('r-artist', 'Artist', r.artist), field('r-title', 'Tittel', r.title), field('r-label', 'Plateselskap', r.label),
       field('r-cat', 'Katalognummer (komma mellom flere)', (r.catalog_numbers || []).join(', ')),
+      field('r-barcode', 'Strekkode', r.barcode),
       field('r-country', 'Land (engelsk navn)', r.country),
       r.label_design ? el('p', { className: 'muted' }, r.label_design) : null,
       r.unreadable ? el('p', { className: 'notice' }, r.unreadable) : null,
@@ -266,12 +273,12 @@
       e.preventDefault();
       function v(id) { return form.querySelector('#' + id).value.trim(); }
       state.reading = Object.assign({}, r, {
-        artist: v('r-artist'), title: v('r-title'), label: v('r-label'), country: v('r-country'),
+        artist: v('r-artist'), title: v('r-title'), label: v('r-label'), country: v('r-country'), barcode: v('r-barcode'),
         catalog_numbers: v('r-cat').split(',').map(function (s) { return s.trim(); }).filter(Boolean)
       });
       run(true);
     });
-    return el('details', { className: 'card', open: !state.results.list.length }, el('summary', {}, 'Dette leste jeg på labelen'), form);
+    return el('details', { className: 'card', open: !state.results.list.length }, el('summary', {}, 'Dette leste jeg på platen'), form);
   }
 
   /* ---------- legge til i samlingen ---------- */

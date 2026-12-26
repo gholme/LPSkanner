@@ -37,6 +37,12 @@ var Match = (function () {
     return (r.rights_societies || []).some(function (s) { return /n\s*[c©]\s*b/i.test(s); });
   }
 
+  // Bare sifrene, og bare hvis det er nok av dem til å være en strekkode.
+  function barcode(s) {
+    var d = String(s || '').replace(/\D/g, '');
+    return d.length >= 8 ? d : '';
+  }
+
   // Søkene kjøres alle sammen, og treffene slås sammen. Smale søk først.
   function searches(r) {
     var list = [];
@@ -48,6 +54,7 @@ var Match = (function () {
       var key = JSON.stringify(p);
       if (!list.some(function (x) { return JSON.stringify(x) === key; })) list.push(p);
     }
+    if (barcode(r.barcode)) add({ barcode: barcode(r.barcode) });
     catnos(r).forEach(function (c) { add({ catno: c }); });
     // Hent utgavene fra riktig land for seg, så de ikke drukner blant mange andre.
     var countries = r.country ? [r.country] : [];
@@ -79,6 +86,8 @@ var Match = (function () {
     else if (cats.some(function (c) {
       return c.length > 3 && hitCats.some(function (h) { return h.length > 3 && (h.indexOf(c) >= 0 || c.indexOf(h) >= 0); });
     })) s += 25;
+    var bar = barcode(r.barcode);
+    if (bar && [].concat(hit.barcode || []).some(function (b) { return barcode(b) === bar; })) s += 40;
     s += 20 * overlap(r.title, hit.title);
     s += 15 * overlap(r.artist, hit.title);
     s += 15 * overlap(r.label, asList(hit.label).join(' '));
