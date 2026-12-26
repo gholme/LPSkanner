@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <!-- Nøklene ligger på telefonen. Denne regelen gjør at siden bare kan snakke med Discogs og Claude. -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; manifest-src 'self'; img-src 'self' blob: data: https://*.discogs.com; connect-src https://api.discogs.com https://i.discogs.com https://api.anthropic.com; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; manifest-src 'self'; img-src 'self' blob: data: https://*.discogs.com; connect-src 'self' https://api.discogs.com https://i.discogs.com https://api.anthropic.com; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#1d1a19">
   <meta name="description" content="Finn riktig Discogs-utgave ut fra labelen på LP-platen.">
@@ -12,17 +12,17 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" type="image/png" href="icons/favicon-64.png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=0.2">
 </head>
 <body>
   <header>
-    <h1>LP-skanner</h1>
+    <div><h1>LP-skanner</h1><p id="version"></p></div>
     <button id="btn-settings" class="quiet" type="button">Innstillinger</button>
   </header>
   <main id="app"></main>
   <div id="toast" role="status" hidden></div>
-  <script src="match.js"></script>
-  <script src="api.js"></script>
-  <script src="app.js"></script>
+  <script src="match.js?v=0.2"></script>
+  <script src="api.js?v=0.2"></script>
+  <script src="app.js?v=0.2"></script>
 </body>
 </html>

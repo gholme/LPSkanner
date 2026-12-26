@@ -2,6 +2,7 @@
 'use strict';
 
 (function () {
+  var VERSION = '0.2'; // endres med tools/ny-versjon.ps1
   var MAX_DETAILS = 12; // så mange utgaver sammenlignes i detalj
   var MAX_ROUNDS = 3;   // flere runder bare når ingen label passer
   var GOOD_ENOUGH = 50; // prosent som regnes som et godt treff
@@ -370,6 +371,23 @@
     });
     show(form);
   }
+
+  /* ---------- versjon ---------- */
+
+  // Viser versjonen som faktisk kjører, og sier fra når en nyere er publisert.
+  async function checkVersion() {
+    var box = document.getElementById('version');
+    var latest = '';
+    try { latest = (await (await fetch('version.json?t=' + Date.now(), { cache: 'no-store' })).json()).version; } catch (e) { /* uten nett */ }
+    if (latest && latest !== VERSION) {
+      box.replaceChildren('Versjon ' + VERSION + ' ', el('button', { type: 'button', on: { click: function () {
+        location.replace('./?v=' + encodeURIComponent(latest));
+      } } }, 'Oppdater til ' + latest));
+    } else box.textContent = 'Versjon ' + VERSION + (latest ? ' (siste)' : '');
+  }
+  document.getElementById('version').textContent = 'Versjon ' + VERSION;
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) checkVersion(); });
+  checkVersion();
 
   document.getElementById('btn-settings').addEventListener('click', function () { state.run++; settings(); });
   reset();

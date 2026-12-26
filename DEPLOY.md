@@ -21,7 +21,7 @@ Nøklene skal bare skrives inn i appen. Ikke legg dem i filer, chat eller e-post
    (gratis GitHub Pages krever offentlig repo).
 3. På github.com: **Settings → Pages → Source: GitHub Actions**.
 4. **Actions** → «Publiser til GitHub Pages» → **Run workflow** hvis den ikke har kjørt grønt.
-5. Appen ligger på `https://<brukernavn>.github.io/lpskanner/`.
+5. Appen ligger på `https://gholme.github.io/LPSkanner/`.
 
 ## 4. På telefonen
 
@@ -31,4 +31,4 @@ Nøklene skal bare skrives inn i appen. Ikke legg dem i filer, chat eller e-post
 
 ## Oppdatere senere
 
-Commit og push i GitHub Desktop. Ny versjon er ute etter et par minutter.
+Kjør `tools/ny-versjon.ps1 0.3` (neste nummer), og deretter commit og push i GitHub Desktop. Ny versjon er ute etter et par minutter. Appen viser versjonen øverst, og en «Oppdater»-knapp når det finnes en nyere.
