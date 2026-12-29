@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-  var VERSION = '0.4'; // endres med tools/ny-versjon.ps1
+  var VERSION = '0.5'; // endres med tools/ny-versjon.ps1
   // Så mange utgaver sammenlignes i hver runde. Neste runde kjøres bare når ingen er god nok.
   var ROUNDS = [6, 6, 12, 12];
   var CERTAIN = 80;     // prosent som kreves for å stoppe etter første, lille runde
@@ -17,7 +17,7 @@
   var state;
   var collection = null; // mapper og felt fra Discogs, hentes én gang
 
-  function reset() { state = { photos: {}, reading: null, results: null, run: 0, cost: 0 }; }
+  function reset() { state = { photos: {}, loading: {}, reading: null, results: null, run: 0, cost: 0 }; }
 
   /* ---------- små hjelpere ---------- */
 
@@ -63,26 +63,35 @@
   }
 
   function photoSlot(slot) {
-    var photo = state.photos[slot.id];
+    var photo = state.photos[slot.id], loading = !!state.loading[slot.id];
     function picker(text, camera) {
       var input = el('input', { type: 'file', accept: 'image/*', id: 'file-' + slot.id + (camera ? '-cam' : '-gal') });
       if (camera) input.setAttribute('capture', 'environment');
       input.addEventListener('change', async function () {
-        if (!input.files[0]) return;
-        try {
-          var next = await loadPhoto(input.files[0], slot);
-          if (state.photos[slot.id]) URL.revokeObjectURL(state.photos[slot.id].url);
-          state.photos[slot.id] = next;
-          home();
-        } catch (e) { toast(e.message); }
+        var file = input.files[0], me = state, token = {}, next = null;
+        if (!file) return;
+        // Et mobilbilde tar litt tid å gjøre klart. Vis det med en gang, og la søket vente.
+        me.loading[slot.id] = token;
+        refreshSlot(slot);
+        try { next = await loadPhoto(file, slot); } catch (e) { toast(e.message); }
+        if (me !== state || me.loading[slot.id] !== token) { // startet på nytt, eller tok et nyere bilde
+          if (next) URL.revokeObjectURL(next.url);
+          return;
+        }
+        delete me.loading[slot.id];
+        if (next) {
+          if (me.photos[slot.id]) URL.revokeObjectURL(me.photos[slot.id].url);
+          me.photos[slot.id] = next;
+        }
+        refreshSlot(slot);
       });
       return el('label', { className: camera ? 'button' : 'button quiet' }, text, input);
     }
-    return el('section', { className: 'slot' },
-      photo ? el('img', { src: photo.url, alt: slot.name }) : el('div', { className: 'disc' }),
+    return el('section', { className: 'slot', id: 'slot-' + slot.id },
+      loading ? el('div', { className: 'disc spin' }) : photo ? el('img', { src: photo.url, alt: slot.name }) : el('div', { className: 'disc' }),
       el('div', {},
         el('h2', {}, slot.name),
-        el('p', { className: 'muted' }, slot.hint),
+        el('p', { className: 'muted', role: 'status' }, loading ? 'Gjør klart bildet …' : slot.hint),
         el('div', { className: 'row' }, picker(photo ? 'Ta nytt' : 'Ta bilde', true), picker('Velg bilde', false))));
   }
 
@@ -90,12 +99,24 @@
 
   function home() {
     if (!ready()) return settings();
-    var has = !!(state.photos.a || state.photos.cover);
-    show(
-      el('div', {}, SLOTS.map(photoSlot)),
-      el('button', { type: 'button', className: 'big', id: 'find', disabled: !has, on: { click: function () { run(false); } } }, 'Finn platen'),
+    show(el('div', {}, SLOTS.map(photoSlot)), homeActions());
+  }
+
+  function homeActions() {
+    var has = !!(state.photos.a || state.photos.cover), loading = Object.keys(state.loading).length > 0;
+    return el('div', { id: 'home-actions' },
+      el('button', { type: 'button', className: 'big', id: 'find', disabled: !has || loading, on: { click: function () { run(false); } } },
+        loading ? 'Venter på bildet …' : 'Finn platen'),
       Object.keys(state.photos).length
         ? el('button', { type: 'button', className: 'quiet wide', on: { click: startOver } }, 'Start på nytt') : null);
+  }
+
+  // Bytter bare ut det ene feltet, så et kamera som er åpent for et annet felt ikke mister bildet sitt.
+  function refreshSlot(slot) {
+    var node = document.getElementById('slot-' + slot.id);
+    if (!node) return; // et annet skjermbilde vises nå
+    node.replaceWith(photoSlot(slot));
+    document.getElementById('home-actions').replaceWith(homeActions());
   }
 
   function startOver() {

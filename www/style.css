@@ -42,6 +42,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 .working { text-align: center; padding: 56px 0; }
 .working .disc { width: 180px; height: 180px; margin: 0 auto 24px; background: conic-gradient(from 0deg, transparent 0 88%, #ffffff30 94%, transparent), radial-gradient(circle, var(--bg) 0 4%, var(--accent) 5% 34%, #0e0c0c 35%); }
+.slot .spin { background: conic-gradient(from 0deg, transparent 0 80%, #ffffff50 94%, transparent), radial-gradient(circle, var(--bg) 0 4%, var(--accent) 5% 34%, #0e0c0c 35%); }
 .spin { animation: spin 1.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
