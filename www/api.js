@@ -11,6 +11,9 @@ var Store = {
 
 function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+// Et søk som er avbrutt, skal ikke sende flere forespørsler.
+function checkAbort(signal) { if (signal && signal.aborted) throw { cancelled: true }; }
+
 function netError(service) {
   return new Error('Fikk ikke kontakt med ' + service + '. Sjekk nettet og prøv igjen.');
 }
@@ -18,20 +21,22 @@ function netError(service) {
 var Discogs = (function () {
   var BASE = 'https://api.discogs.com';
 
-  async function call(method, path, params, body) {
+  async function call(method, path, params, body, signal) {
     var url = new URL(BASE + path);
     Object.keys(params || {}).forEach(function (k) { url.searchParams.set(k, params[k]); });
     for (var attempt = 0; ; attempt++) {
+      checkAbort(signal);
       var headers = { Authorization: 'Discogs token=' + Store.get('discogs') };
       if (body) headers['Content-Type'] = 'application/json';
       var res;
       try {
-        res = await fetch(url, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined });
+        res = await fetch(url, { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined, signal: signal });
       } catch (e) {
+        checkAbort(signal);
         // Ved ugyldig token skjuler nettleseren svaret, så det ser ut som et nettproblem.
         throw new Error('Fikk ikke svar fra Discogs. Enten mangler telefonen nett, eller så er Discogs-tokenet feil (se Innstillinger).');
       }
-      if (res.status === 429 && attempt < 3) { await wait(15000); continue; } // maks 60 kall i minuttet
+      if (res.status === 429 && attempt < 3) { if (api.onWait) api.onWait(); await wait(15000); continue; } // maks 60 kall i minuttet
       if (res.status === 401) throw new Error('Discogs godtok ikke tokenet. Sjekk det under Innstillinger.');
       if (res.status === 429) throw new Error('Discogs tillater ikke flere søk akkurat nå. Vent et minutt.');
       if (!res.ok) throw new Error('Discogs svarte med feil ' + res.status + '.');
@@ -41,20 +46,21 @@ var Discogs = (function () {
 
   function userPath(rest) { return '/users/' + encodeURIComponent(Store.get('user')) + '/collection' + rest; }
 
-  return {
+  var api = {
+    onWait: null, // sier fra når vi må vente på Discogs
     identity: function () { return call('GET', '/oauth/identity'); },
-    search: function (p) { return call('GET', '/database/search', p).then(function (r) { return r.results || []; }); },
-    versions: async function (masterId) {
+    search: function (p, signal) { return call('GET', '/database/search', p, undefined, signal).then(function (r) { return r.results || []; }); },
+    versions: async function (masterId, signal) {
       var all = [];
       // Populære album har flere hundre utgaver. Fem sider holder for de aller fleste.
       for (var page = 1; page <= 5; page++) {
-        var r = await call('GET', '/masters/' + masterId + '/versions', { per_page: 100, page: page, format: 'Vinyl' });
+        var r = await call('GET', '/masters/' + masterId + '/versions', { per_page: 100, page: page, format: 'Vinyl' }, undefined, signal);
         all = all.concat(r.versions || []);
         if (!r.pagination || page >= r.pagination.pages) break;
       }
       return all;
     },
-    release: function (id) { return call('GET', '/releases/' + id); },
+    release: function (id, signal) { return call('GET', '/releases/' + id, undefined, undefined, signal); },
     folders: function () { return call('GET', userPath('/folders')).then(function (r) { return r.folders || []; }); },
     fields: function () { return call('GET', userPath('/fields')).then(function (r) { return r.fields || []; }); },
     owned: function (id) {
@@ -66,6 +72,7 @@ var Discogs = (function () {
         { value: value }, { value: value });
     }
   };
+  return api;
 })();
 
 var Claude = (function () {
@@ -111,11 +118,13 @@ var Claude = (function () {
   var PRICES = { 'claude-opus-5-6': [4, 20], 'claude-sonnet-5-6': [2, 10] };
   var spent = 0;
 
-  async function ask(system, content, schema) {
+  async function ask(system, content, schema, signal) {
+    checkAbort(signal);
     var res, model = Store.get('model') || 'claude-opus-5-6';
     try {
       res = await fetch('https://api.anthropic.com/v1/messages', {
         method: 'POST',
+        signal: signal,
         headers: {
           'content-type': 'application/json',
           'x-api-key': Store.get('claude'),
@@ -130,7 +139,7 @@ var Claude = (function () {
           messages: [{ role: 'user', content: content }]
         })
       });
-    } catch (e) { throw netError('Claude'); }
+    } catch (e) { checkAbort(signal); throw netError('Claude'); }
     var data = await res.json().catch(function () { return {}; });
     if (!res.ok) {
       var msg = (data.error && data.error.message) || '';
@@ -159,30 +168,31 @@ var Claude = (function () {
     return out;
   }
 
-  function read(photos) {
+  function read(photos, signal) {
     return ask(
       'Du leser labelen, og noen ganger baksiden av coveret, på LP-plater for å finne riktig utgave på Discogs. Skriv av nøyaktig det som står. ' +
       'Gjett aldri på tegn du ikke kan lese, og ta ikke med opplysninger du bare husker om albumet. ' +
       'Land kan utledes av tydelige spor på labelen eller coveret, som «Made in Norway» eller rettighetsselskap. ' +
       'Står NCB alene, uten «Made in», er landet «Scandinavia». Engelsk rettighetstekst alene betyr ikke at platen er britisk.',
       photoBlocks(photos).concat([{ type: 'text', text: 'Les av bildene.' }]),
-      READ_SCHEMA);
+      READ_SCHEMA, signal);
   }
 
   // Bildene hentes helst i nettleseren. Går ikke det, får Claude adressen og henter dem selv.
-  async function remoteImage(url) {
+  async function remoteImage(url, signal) {
     try {
-      var res = await fetch(url);
+      var res = await fetch(url, { signal: signal });
       if (!res.ok) throw new Error();
       var blob = await res.blob();
       if (!/^image\/(jpeg|png|webp|gif)$/.test(blob.type)) throw new Error();
       return { type: 'image', source: { type: 'base64', media_type: blob.type, data: await toBase64(blob) } };
     } catch (e) {
+      checkAbort(signal);
       return { type: 'image', source: { type: 'url', url: url } };
     }
   }
 
-  async function compare(photos, reading, releases) {
+  async function compare(photos, reading, releases, signal) {
     var system =
       'Du avgjør hvilken Discogs-utgave brukerens LP er. Forsiden er ofte lik på mange utgaver, så legg vekt på labelen: ' +
       'katalognummer, plateselskap, farge og design, plassering av tekst, rettighetsselskap, land og matrise-/utløpsnummer. ' +
@@ -204,17 +214,17 @@ var Claude = (function () {
         if (!withImages) continue;
         // Første bilde er nesten alltid omslaget. Labelen kommer senere. Alle utgavene får like mange bilder.
         var pics = (releases[i].images || []).slice(1, 6).filter(function (p) { return p.uri; });
-        content = content.concat(await Promise.all(pics.map(function (p) { return remoteImage(p.uri); })));
+        content = content.concat(await Promise.all(pics.map(function (p) { return remoteImage(p.uri, signal); })));
       }
       content.push({ type: 'text', text: 'Ranger alle kandidatene.' });
       return content;
     }
 
     try {
-      return await ask(system, await build(true), COMPARE_SCHEMA);
+      return await ask(system, await build(true), COMPARE_SCHEMA, signal);
     } catch (e) {
       if (e.status !== 400) throw e;
-      var result = await ask(system, await build(false), COMPARE_SCHEMA);
+      var result = await ask(system, await build(false), COMPARE_SCHEMA, signal);
       result.withoutImages = true;
       return result;
     }

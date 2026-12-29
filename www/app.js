@@ -2,7 +2,7 @@
 'use strict';
 
 (function () {
-  var VERSION = '0.5'; // endres med tools/ny-versjon.ps1
+  var VERSION = '0.6'; // endres med tools/ny-versjon.ps1
   // Så mange utgaver sammenlignes i hver runde. Neste runde kjøres bare når ingen er god nok.
   var ROUNDS = [6, 6, 12, 12];
   var CERTAIN = 80;     // prosent som kreves for å stoppe etter første, lille runde
@@ -54,11 +54,18 @@
     catch (e) { throw new Error('Kunne ikke åpne bildet. Prøv å ta det på nytt.'); }
     // Små logoer må være lesbare. 2000 er største tillatte side når det sendes mange bilder.
     var f = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
-    var c = document.createElement('canvas');
-    c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
-    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-    bmp.close();
-    var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.9); });
+    var c = document.createElement('canvas'), blob;
+    try {
+      c.width = Math.round(bmp.width * f); c.height = Math.round(bmp.height * f);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      bmp.close();
+      blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', 0.9); });
+    } finally {
+      // Gi minnet tilbake med en gang (over 10 MB per bilde), ellers kan det hope seg opp fra plate til plate.
+      bmp.close();
+      c.width = c.height = 0;
+    }
+    if (!blob) throw new Error('Kunne ikke gjøre klart bildet. Prøv å ta det på nytt.');
     return { name: slot.name, data: await toBase64(blob), url: URL.createObjectURL(blob) };
   }
 
@@ -119,7 +126,15 @@
     document.getElementById('home-actions').replaceWith(homeActions());
   }
 
+  // Stopper søket helt, så det ikke fortsetter å hente bilder og bruke tokens i bakgrunnen.
+  function stop() {
+    state.run++;
+    if (state.abort) state.abort.abort();
+    state.abort = null;
+  }
+
   function startOver() {
+    stop();
     Object.keys(state.photos).forEach(function (k) { URL.revokeObjectURL(state.photos[k].url); });
     reset(); home();
   }
@@ -128,11 +143,13 @@
 
   function progress(text) {
     show(el('section', { className: 'working' }, el('div', { className: 'disc spin' }), el('p', { role: 'status' }, text),
-      el('button', { type: 'button', className: 'quiet', on: { click: function () { state.run++; home(); } } }, 'Avbryt')));
+      el('button', { type: 'button', className: 'quiet', on: { click: function () { stop(); home(); } } }, 'Avbryt')));
   }
 
   async function run(keepReading) {
-    var mine = ++state.run, me = state, costBefore = Claude.cost();
+    stop();
+    var mine = state.run, me = state, costBefore = Claude.cost();
+    var signal = (state.abort = new AbortController()).signal;
     // Et avbrutt søk skal ikke skrive over skjermen når svaret kommer.
     function step(text) {
       if (me !== state || mine !== state.run) throw { cancelled: true };
@@ -143,7 +160,7 @@
       if (!keepReading) {
         state.reading = null;
         step('Leser bildene …');
-        var reading = await Claude.read(photos);
+        var reading = await Claude.read(photos, signal);
         step();
         state.reading = reading;
       }
@@ -153,7 +170,7 @@
         return results();
       }
       step('Søker på Discogs …');
-      var ranked = await findCandidates(r);
+      var ranked = await findCandidates(r, signal);
       step();
       if (!ranked.length) { state.results = { list: [], total: 0 }; return results(); }
 
@@ -164,11 +181,11 @@
         step((round ? 'Ikke sikker nok ennå. Ser på ' : 'Sammenligner ') + 'utgave ' + (done + 1) + '–' + (done + batch.length) + ' av ' + ranked.length + ' …');
         var details, answer;
         try {
-          details = await Promise.all(batch.map(function (x) { return Discogs.release(x.hit.id); }));
+          details = await Promise.all(batch.map(function (x) { return Discogs.release(x.hit.id, signal); }));
           step();
-          answer = await Claude.compare(photos, r, details);
+          answer = await Claude.compare(photos, r, details, signal);
         } catch (e) {
-          if (e.cancelled || !picked.length) throw e;
+          if (e.cancelled || signal.aborted || !picked.length) throw e;
           toast(e.message + ' Viser det som er sammenlignet.');
           break;
         }
@@ -204,14 +221,14 @@
     }
   }
 
-  async function findCandidates(r) {
-    var pages = await Promise.all(Match.searches(r).map(Discogs.search));
+  async function findCandidates(r, signal) {
+    var pages = await Promise.all(Match.searches(r).map(function (p) { return Discogs.search(p, signal); }));
     var hits = [].concat.apply([], pages);
     var ranked = Match.rank(hits, r);
     // Hent alle vinylutgavene av samme album, også de søket ikke traff.
     var top = ranked.find(function (x) { return x.hit.master_id; });
     if (top && top.score >= 40) {
-      var versions = await Discogs.versions(top.hit.master_id);
+      var versions = await Discogs.versions(top.hit.master_id, signal);
       ranked = Match.rank(hits.concat(versions.map(function (v) {
         return {
           id: v.id, title: top.hit.title, catno: v.catno, label: v.label, country: v.country,
@@ -417,7 +434,8 @@
   document.addEventListener('visibilitychange', function () { if (!document.hidden) checkVersion(); });
   checkVersion();
 
-  document.getElementById('btn-settings').addEventListener('click', function () { state.run++; settings(); });
+  document.getElementById('btn-settings').addEventListener('click', function () { stop(); settings(); });
+  Discogs.onWait = function () { toast('Discogs tar imot 60 oppslag i minuttet. Venter litt før neste …'); };
   reset();
   home();
 })();
